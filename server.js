@@ -154,18 +154,15 @@ const handler = async (req, res) => {
   }
 
   // POST /api/auth/register
-  // Rôle autorisé : un admin connecté peut choisir n'importe quel rôle ;
-  // un visiteur non authentifié est limité à 'comptable'.
   if (req.method === 'POST' && url === '/api/auth/register') {
     const body = await parseBody(req);
     const { email, password, nom, prenom, role } = body;
     if (!email || !password || !nom || !prenom) return send(res, 400, { error: 'Champs manquants' });
     if (password.length < 6) return send(res, 400, { error: 'Mot de passe trop court (6 caractères minimum)' });
 
-    // Déterminer le rôle effectif
     const caller = await getUser(req);
     const ROLES_ALLOWED = ['comptable', 'auditeur', 'admin'];
-    let effectiveRole = 'comptable'; // valeur par défaut sécurisée
+    let effectiveRole = 'comptable';
     if (caller && caller.role === 'admin' && ROLES_ALLOWED.includes(role)) {
       effectiveRole = role;
     }
@@ -214,13 +211,12 @@ const handler = async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
-  // PATCH /api/factures/:id — modification partielle d'une facture (N°, HT, TVA, TTC)
+  // PATCH /api/factures/:id
   if (req.method === 'PATCH' && url.startsWith('/api/factures/') && url.split('/').length === 4) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
     const id = url.split('/')[3];
     const body = await parseBody(req);
-    // Champs autorisés à être modifiés
     const ALLOWED = ['numero','montant_ht','montant_tva','montant_ttc','taux_tva','description','categorie','date_facture','statut','fournisseur','fournisseur_ice','fournisseur_if','ras_tva'];
     const patch = {};
     for(const k of ALLOWED) { if(body[k] !== undefined) patch[k] = body[k]; }
@@ -258,13 +254,12 @@ const handler = async (req, res) => {
 
   // ===== FIN ROUTES DELETE =====
 
-  // GET /api/companies — pagination automatique pour lever la limite de 20
+  // GET /api/companies
   if (req.method === 'GET' && url === '/api/companies') {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
     let allCompanies = [];
     if (user.role === 'admin') {
-      // Paginer par tranches de 20 jusqu'à tout récupérer
       let offset = 0;
       while(true) {
         const r = await supa('GET', 'companies', { filter: `order=name.asc&limit=20&offset=${offset}` });
@@ -272,13 +267,12 @@ const handler = async (req, res) => {
         allCompanies = allCompanies.concat(batch);
         if (batch.length < 20) break;
         offset += 20;
-        if (offset > 2000) break; // sécurité
+        if (offset > 2000) break;
       }
     } else {
       const links = await supa('GET', 'user_companies', { filter: `user_id=eq.${user.id}&limit=500` });
       const ids = (Array.isArray(links.data) ? links.data : []).map(l => l.company_id);
       if (!ids.length) return send(res, 200, []);
-      // Paginer par tranches pour les ids aussi
       let offset = 0;
       while(true) {
         const r = await supa('GET', 'companies', { filter: `id=in.(${ids.join(',')})&order=name.asc&limit=20&offset=${offset}` });
@@ -292,7 +286,7 @@ const handler = async (req, res) => {
     return send(res, 200, allCompanies);
   }
 
-  // PATCH /api/companies/:id — modifier une société
+  // PATCH /api/companies/:id
   if (req.method === 'PATCH' && /^\/api\/companies\/[^/]+$/.test(url)) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -324,6 +318,23 @@ const handler = async (req, res) => {
     const company = Array.isArray(data) && data[0] ? data[0] : null;
     if (!company) return send(res, 404, { error: 'Lien invalide' });
     return send(res, 200, company);
+  }
+
+  // GET /api/portal/history?token=xxx — historique des dépôts pour un portail client (public, sans auth)
+  if (req.method === 'GET' && url === '/api/portal/history') {
+    const p = new URLSearchParams(req.url.split('?')[1] || '');
+    const portalToken = p.get('token');
+    if (!portalToken) return send(res, 400, { error: 'token manquant' });
+    // Vérifier que le token correspond à une société
+    const { data: cos } = await supa('GET', 'companies', { filter: `portal_token=eq.${portalToken}`, select: 'id' });
+    const company = Array.isArray(cos) && cos[0] ? cos[0] : null;
+    if (!company) return send(res, 404, { error: 'Portail introuvable' });
+    // Retourner les documents de cette société (sans file_data) triés par date décroissante
+    const { data } = await supa('GET', 'documents', {
+      filter: `company_id=eq.${company.id}&from_client=eq.true&order=created_at.desc&limit=50`,
+      select: 'id,original_name,file_size,media_type,status,category,client_note,created_at'
+    });
+    return send(res, 200, data || []);
   }
 
   // GET /api/factures
@@ -367,11 +378,9 @@ const handler = async (req, res) => {
       statut:          body.statut || null,
     };
     let { data, status } = await supa('POST', 'factures', { body: payload });
-    // Si erreur Supabase (ex: colonnes manquantes avant migration), réessayer sans les colonnes optionnelles
     if (status >= 400) {
       const errMsg = typeof data === 'object' ? JSON.stringify(data) : String(data);
       console.log('POST factures erreur (payload complet):', errMsg);
-      // Payload minimal sans colonnes ajoutées par migration
       const payloadMin = {
         company_id:      payload.company_id,
         numero:          payload.numero,
@@ -421,7 +430,6 @@ const handler = async (req, res) => {
     if (status >= 400) {
       const errMsg = typeof data === 'object' ? JSON.stringify(data) : String(data);
       console.log('POST transactions erreur:', errMsg);
-      // Réessayer sans colonnes optionnelles
       const rowsMin = rows.map(r => ({
         company_id:     r.company_id,
         date_operation: r.date_operation,
@@ -447,9 +455,7 @@ const handler = async (req, res) => {
     if (!user || user.role !== 'admin') return send(res, 403, { error: 'Admin requis' });
     const targetId = url.split('/')[3];
     if (targetId === user.id) return send(res, 400, { error: 'Impossible de supprimer votre propre compte' });
-    // Supprimer les liaisons user_companies
     await supa('DELETE', 'user_companies', { filter: `user_id=eq.${targetId}` });
-    // Supprimer l'utilisateur
     await supa('DELETE', 'users', { filter: `id=eq.${targetId}` });
     return send(res, 200, { ok: true });
   }
@@ -462,7 +468,7 @@ const handler = async (req, res) => {
     return send(res, 200, data || []);
   }
 
-  // GET /api/user-companies — toutes les liaisons user↔société (admin)
+  // GET /api/user-companies
   if (req.method === 'GET' && url === '/api/user-companies') {
     const user = await getUser(req);
     if (!user || user.role !== 'admin') return send(res, 403, { error: 'Admin requis' });
@@ -470,7 +476,7 @@ const handler = async (req, res) => {
     return send(res, 200, data || []);
   }
 
-  // POST /api/user-companies — affecter une société à un utilisateur (admin)
+  // POST /api/user-companies
   if (req.method === 'POST' && url === '/api/user-companies') {
     const user = await getUser(req);
     if (!user || user.role !== 'admin') return send(res, 403, { error: 'Admin requis' });
@@ -479,7 +485,7 @@ const handler = async (req, res) => {
     return send(res, 201, { ok: true });
   }
 
-  // DELETE /api/user-companies — retirer une société d'un utilisateur (admin)
+  // DELETE /api/user-companies
   if (req.method === 'DELETE' && url === '/api/user-companies') {
     const user = await getUser(req);
     if (!user || user.role !== 'admin') return send(res, 403, { error: 'Admin requis' });
@@ -496,7 +502,6 @@ const handler = async (req, res) => {
     const { old_password, new_password } = body;
     if (!old_password || !new_password) return send(res, 400, { error: 'Champs manquants' });
     if (new_password.length < 6) return send(res, 400, { error: 'Nouveau mot de passe trop court (6 caractères minimum)' });
-    // Recharger l'utilisateur depuis la DB pour avoir le hash à jour
     const { data } = await supa('GET', 'users', { filter: `id=eq.${caller.id}` });
     const user = Array.isArray(data) && data[0] ? data[0] : null;
     if (!user) return send(res, 401, { error: 'Utilisateur introuvable' });
@@ -507,7 +512,7 @@ const handler = async (req, res) => {
     return send(res, 200, { message: 'Mot de passe modifié avec succès' });
   }
 
-  // POST /api/portal/upload — accepte un fichier à la fois (base64)
+  // POST /api/portal/upload
   if (req.method === 'POST' && url === '/api/portal/upload') {
     try {
       const body = await parseBody(req);
@@ -523,6 +528,7 @@ const handler = async (req, res) => {
         status:        'pending',
         from_client:   true,
         client_note:   body.note || null,
+        category:      body.category || 'achats',
       }));
       const { status } = await supa('POST', 'documents', { body: docs });
       if (status >= 400) return send(res, 500, { error: 'Erreur base de données' });
@@ -533,12 +539,11 @@ const handler = async (req, res) => {
     }
   }
 
-  // GET /api/documents?company_id=xxx  (admin/comptable seulement)
+  // GET /api/documents
   if (req.method === 'GET' && url === '/api/documents') {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
     const p = new URLSearchParams(req.url.split('?')[1] || '');
-    // Exclure file_data (base64 lourd) de la liste — récupéré uniquement via GET /api/documents/:id
     const { data } = await supa('GET', 'documents', {
       filter: `company_id=eq.${p.get('company_id')}&order=created_at.desc`,
       select: 'id,company_id,original_name,file_size,media_type,status,from_client,client_note,created_at'
@@ -546,7 +551,7 @@ const handler = async (req, res) => {
     return send(res, 200, data || []);
   }
 
-  // GET /api/documents/:id  (télécharger un document spécifique avec son contenu)
+  // GET /api/documents/:id
   if (req.method === 'GET' && url.startsWith('/api/documents/') && url.split('/').length === 4) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -557,7 +562,7 @@ const handler = async (req, res) => {
     return send(res, 200, doc);
   }
 
-  // PATCH /api/documents/:id  (changer le statut : pending → processing → done)
+  // PATCH /api/documents/:id
   if (req.method === 'PATCH' && url.startsWith('/api/documents/') && url.split('/').length === 4) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -578,18 +583,15 @@ const handler = async (req, res) => {
 
   // POST /api/messages (proxy Anthropic)
   if (req.method === 'POST' && url === '/api/messages') {
-    // Récupérer la clé : d'abord header, sinon Supabase, sinon localStorage via header custom
     let apiKey = req.headers['x-api-key'] || '';
     if (!apiKey.startsWith('sk-ant-')) {
       const { data } = await supa('GET', 'settings', { filter: 'key=eq.anthropic_api_key' });
       const setting = Array.isArray(data) && data[0] ? data[0] : null;
       if (setting) apiKey = setting.value;
     }
-    // Clé client en fallback
     if (!apiKey.startsWith('sk-ant-')) {
       apiKey = req.headers['x-client-key'] || '';
     }
-    // Log pour debug
     console.log('apiKey found:', apiKey ? apiKey.slice(0,20)+'...' : 'VIDE');
     if (!apiKey || !apiKey.startsWith('sk-ant-')) {
       return send(res, 400, { error: { message: 'Clé API non configurée. Ajoutez-la dans Supabase settings.' } });
@@ -630,7 +632,7 @@ const handler = async (req, res) => {
     return send(res, 201, Array.isArray(data) ? data[0] : data);
   }
 
-  // PATCH /api/dossiers/:id (affecter documents)
+  // PATCH /api/dossiers/:id
   if (req.method === 'PATCH' && url.startsWith('/api/dossiers/')) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -640,7 +642,7 @@ const handler = async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
-  // GET /api/dossiers/:id/items — factures+releves+tva d'un dossier
+  // GET /api/dossiers/:id/items
   if (req.method === 'GET' && url.match(/\/api\/dossiers\/[^/]+\/items/)) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -667,7 +669,7 @@ const handler = async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
-  // PATCH /api/transactions/:id — modifier montant et type_mouvement
+  // PATCH /api/transactions/:id
   if (req.method === 'PATCH' && /^\/api\/transactions\/[^/]+$/.test(url)) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -681,7 +683,7 @@ const handler = async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
-  // PATCH /api/releves-dossier/:id  (alias: /api/transactions-dossier/:id)
+  // PATCH /api/releves-dossier/:id
   if (req.method === 'PATCH' && (url.startsWith('/api/releves-dossier/') || url.startsWith('/api/transactions-dossier/'))) {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -746,17 +748,12 @@ const handler = async (req, res) => {
     return send(res, 200, { message: 'Paramètre sauvegardé' });
   }
 
-  // Health
-  if (url === '/health') return send(res, 200, { ok: true, supabase: !!SUPA_URL });
-
   // Diagnostic colonnes table factures
   if (url === '/api/debug-factures-schema') {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
-    // Tenter d'insérer une ligne minimale pour voir les colonnes disponibles
     const testPayload = { company_id: '00000000-0000-0000-0000-000000000000', type_facture: 'test_schema' };
     const r1 = await supa('POST', 'factures', { body: testPayload });
-    // Aussi vérifier quelles colonnes existent via une ligne réelle
     const r2 = await supa('GET', 'factures', { filter: 'limit=1', select: '*' });
     const cols = Array.isArray(r2.data) && r2.data[0] ? Object.keys(r2.data[0]) : [];
     return send(res, 200, {
@@ -769,12 +766,8 @@ const handler = async (req, res) => {
       has_client: cols.includes('client'),
     });
   }
-  if (url === '/test-supa') {
-    const result = await supa('GET', 'users', { select: 'id,email' });
-    return send(res, 200, { status: result.status, data: result.data });
-  }
 
-  // Debug routing (à supprimer après validation)
+  // Debug routing
   if (url === '/api/debug-delete') {
     return send(res, 200, {
       method: req.method,
@@ -786,7 +779,7 @@ const handler = async (req, res) => {
     });
   }
 
-  // Debug companies — voir exactement ce que Supabase retourne
+  // Debug companies
   if (url === '/api/debug-companies') {
     const r1 = await supa('GET', 'companies', {});
     const r2 = await supa('GET', 'companies', { filter: 'limit=1000' });
@@ -802,7 +795,7 @@ const handler = async (req, res) => {
 
   // ===== FOURNISSEURS =====
 
-  // GET /api/fournisseurs — base partagée entre tous les utilisateurs
+  // GET /api/fournisseurs
   if (req.method === 'GET' && url === '/api/fournisseurs') {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -812,7 +805,7 @@ const handler = async (req, res) => {
     return send(res, 200, data || []);
   }
 
-  // POST /api/fournisseurs — création partagée (pas de company_id)
+  // POST /api/fournisseurs
   if (req.method === 'POST' && url === '/api/fournisseurs') {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: 'Non authentifié' });
@@ -821,12 +814,10 @@ const handler = async (req, res) => {
     const payload = {};
     for(const k of ALLOWED_F) { if(body[k] !== undefined) payload[k] = body[k]; }
     if(!payload.denomination) return send(res, 400, { error: 'Dénomination obligatoire' });
-    // Dédoublonnage côté serveur : vérifier si déjà existant
     const { data: existing } = await supa('GET', 'fournisseurs', {
       filter: `denomination=ilike.${encodeURIComponent(payload.denomination)}&limit=1`
     });
     if(existing && existing.length > 0) {
-      // Enrichir les champs manquants plutôt que de créer un doublon
       const ex = existing[0];
       const enrichPatch = {};
       if(payload.if_fourn  && !ex.if_fourn)  enrichPatch.if_fourn  = payload.if_fourn;
@@ -845,7 +836,6 @@ const handler = async (req, res) => {
     if (status >= 400) {
       const errMsg = typeof data === 'object' ? JSON.stringify(data) : String(data);
       console.log('POST fournisseurs erreur (payload complet):', errMsg);
-      // Réessayer sans la colonne "sources" si elle n'existe pas encore
       const { sources: _s, ...payloadMin } = payload;
       const r2 = await supa('POST', 'fournisseurs', { body: payloadMin });
       if (r2.status >= 400) {
@@ -869,7 +859,6 @@ const handler = async (req, res) => {
     if(!Object.keys(patch).length) return send(res, 400, { error: 'Aucun champ valide' });
     const { data: pd, status: ps } = await supa('PATCH', `fournisseurs?id=eq.${id}`, { body: patch });
     if (ps >= 400) {
-      // Réessayer sans "sources" si colonne absente
       const { sources: _s, ...patchMin } = patch;
       if(Object.keys(patchMin).length) {
         const r2 = await supa('PATCH', `fournisseurs?id=eq.${id}`, { body: patchMin });

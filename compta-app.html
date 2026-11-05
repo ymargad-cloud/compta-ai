@@ -315,6 +315,18 @@ body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14
 
     <!-- Bouton envoyer -->
     <button class="btn-auth" id="portal-submit" onclick="submitPortalFiles()" style="display:none;width:100%;margin-top:4px">📤 Envoyer les documents</button>
+
+    <!-- Historique des dépôts -->
+    <div id="portal-history-section" style="margin-top:22px;display:none">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+        <div style="flex:1;height:1px;background:var(--border)"></div>
+        <span style="font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.8px;text-transform:uppercase;white-space:nowrap">Mes dépôts précédents</span>
+        <div style="flex:1;height:1px;background:var(--border)"></div>
+      </div>
+      <div id="portal-history-list">
+        <div style="text-align:center;padding:12px;color:var(--muted);font-size:12px">Chargement...</div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -6427,6 +6439,60 @@ async function deleteClientDoc(docId) {
   } catch(e) { toast('Erreur: ' + e.message, 'error'); }
 }
 
+// ===== PORTAIL PUBLIC — HISTORIQUE =====
+
+async function loadPortalHistory(portalToken) {
+  if (!portalToken) return;
+  const section = document.getElementById('portal-history-section');
+  const list    = document.getElementById('portal-history-list');
+  if (!section || !list) return;
+
+  try {
+    const r = await fetch(`/api/portal/history?token=${encodeURIComponent(portalToken)}`);
+    if (!r.ok) return;
+    const docs = await r.json();
+    if (!Array.isArray(docs) || docs.length === 0) {
+      section.style.display = 'none';
+      return;
+    }
+    section.style.display = 'block';
+
+    const catIcons  = { achats:'🧾', ventes:'📤', releves:'🏦', caisse:'🧮' };
+    const catLabels = { achats:'Achats', ventes:'Ventes', releves:'Relevé', caisse:'Caisse' };
+    const catColors = { achats:'var(--accent2)', ventes:'var(--success)', releves:'var(--warn)', caisse:'var(--danger)' };
+    const statusStyles = {
+      pending:    { label:'En attente',  bg:'rgba(243,156,18,.12)',  color:'var(--warn)' },
+      processing: { label:'En cours',    bg:'rgba(79,142,247,.12)',  color:'var(--accent)' },
+      done:       { label:'Traité ✓',    bg:'rgba(46,204,113,.12)', color:'var(--success)' },
+    };
+
+    list.innerHTML = docs.map(d => {
+      const cat   = d.category || 'achats';
+      const icon  = d.media_type?.includes('pdf') ? '📄' : '🖼';
+      const date  = d.created_at ? new Date(d.created_at).toLocaleDateString('fr-MA', { day:'2-digit', month:'short', year:'numeric' }) : '';
+      const time  = d.created_at ? new Date(d.created_at).toLocaleTimeString('fr-MA', { hour:'2-digit', minute:'2-digit' }) : '';
+      const st    = statusStyles[d.status] || statusStyles.pending;
+      const size  = d.file_size ? (d.file_size > 1024*1024 ? (d.file_size/1024/1024).toFixed(1)+' Mo' : Math.round(d.file_size/1024)+' Ko') : '';
+      return `
+      <div style="display:flex;align-items:center;gap:10px;padding:9px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:9px;margin-bottom:7px;font-size:12px">
+        <span style="font-size:16px;flex-shrink:0">${icon}</span>
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px">${d.original_name}</div>
+          <div style="color:var(--muted);font-size:10px;margin-top:2px">
+            ${date} · ${time}${size ? ' · ' + size : ''}${d.client_note ? ' · 💬 ' + d.client_note : ''}
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0">
+          <span style="font-size:9px;background:${catColors[cat]||'var(--accent)'};color:#fff;border-radius:8px;padding:1px 7px;font-weight:600">${catLabels[cat]||cat}</span>
+          <span style="font-size:9px;background:${st.bg};color:${st.color};border-radius:8px;padding:1px 7px;font-weight:600">${st.label}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch(e) {
+    console.error('loadPortalHistory:', e);
+  }
+}
+
 // ===== PORTAIL PUBLIC =====
 let portalFiles = []; // { file, category }
 const PORTAL_MAX_FILES = 10;
@@ -6576,6 +6642,9 @@ async function submitPortalFiles(){
         : `⚠ ${success}/${portalFiles.length} document${success>1?'s':''} envoyé${success>1?'s':''}. ${portalFiles.length-success} échec(s) — réessayez.`;
     // Reset après 5 secondes si tout OK
     if(success === portalFiles.length) {
+      // Recharger l'historique immédiatement
+      const pt = document.getElementById('portal-public').dataset.portalToken;
+      if(pt) loadPortalHistory(pt);
       setTimeout(() => {
         document.getElementById('portal-public').classList.remove('active');
         document.getElementById('portal-success').style.display = 'none';
@@ -6954,8 +7023,11 @@ function exportDossierECRIT(dossierId){
       const company=await fetch(`/api/companies/portal/${portalToken}`).then(r=>r.json());
       document.getElementById('portal-company-name').textContent=company.name||'Dépôt de documents';
       document.getElementById('portal-public').dataset.companyId=company.id;
+      document.getElementById('portal-public').dataset.portalToken=portalToken;
     }catch(e){}
     document.getElementById('portal-public').classList.add('active');
+    // Charger l'historique des dépôts
+    loadPortalHistory(portalToken);
     return;
   }
   if(token){
