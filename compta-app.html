@@ -728,6 +728,15 @@ body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14
         <div class="card">
           <div class="card">
           <div class="card-head"><h3>📒 Prévisualisation — Lot ECRIT</h3><button class="btn btn-primary" onclick="exportECRIT()">↓ ECRIT.xls</button></div>
+          <!-- Période ECRIT + contrôle d'équilibre -->
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;background:var(--bg3);border-bottom:1px solid var(--border)">
+            <span style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px">Période</span>
+            <label style="font-size:11px;color:var(--muted)">Du <input type="date" id="ecrit-date-from" class="search-input" onchange="renderECRITPreview()" style="font-size:11px;padding:4px 8px;margin-left:4px"/></label>
+            <label style="font-size:11px;color:var(--muted)">Au <input type="date" id="ecrit-date-to" class="search-input" onchange="renderECRITPreview()" style="font-size:11px;padding:4px 8px;margin-left:4px"/></label>
+            <button class="btn btn-ghost" onclick="clearECRITPeriod()" style="font-size:10px;padding:5px 8px">✕ Toute la période</button>
+            <span id="ecrit-period-info" style="font-size:11px;color:var(--muted)"></span>
+          </div>
+          <div id="ecrit-balance" style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:12px"></div>
           <!-- Filtres ECRIT -->
           <div style="display:grid;grid-template-columns:repeat(5,1fr) repeat(4,1fr);gap:6px;padding:10px 12px;background:var(--bg3);border-bottom:1px solid var(--border)">
             <input class="search-input" id="f-journal"      placeholder="Code journal"  oninput="filterECRIT()" style="font-size:11px;padding:5px 8px"/>
@@ -5536,6 +5545,94 @@ function onEcritEdit(rowIdx, field, el) {
   el.style.borderRadius = '4px';
   // Persister immédiatement
   _saveEcritOverrides();
+  renderECRITBalance(getECRITItems());
+}
+
+// ===== PÉRIODE + CONTRÔLE D'ÉQUILIBRE ECRIT =====
+function _ecritParseDate(v){
+  if(!v) return null;
+  const t=String(v).trim();
+  let m=t.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if(m) return new Date(+m[3],+m[2]-1,+m[1]);
+  m=t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return new Date(+m[1],+m[2]-1,+m[3]);
+  return null;
+}
+function _ecritParseAmount(s){
+  if(s===''||s===null||s===undefined) return null;
+  return parseFloat(String(s).replace(/[\s\u00a0]/g,'').replace(',','.'))||null;
+}
+// Retourne [{i, r}] : lignes ECRIT (overrides appliqués) dans la période choisie.
+// i = index d'origine (sert aux overrides et à l'édition), conservé même après filtrage.
+function getECRITItems(applyRange=true){
+  const base=buildECRITRows();
+  const f=document.getElementById('ecrit-date-from')?.value||'';
+  const t=document.getElementById('ecrit-date-to')?.value||'';
+  const from=f?new Date(f+'T00:00:00'):null;
+  const to=t?new Date(t+'T23:59:59'):null;
+  const items=[]; let undated=0;
+  base.forEach((r,i)=>{
+    const ov=ecritOverrides[i];
+    const row=ov?[
+      ov.journal!==undefined?ov.journal:r[0],
+      ov.date!==undefined?ov.date:r[1],
+      ov.cpte!==undefined?ov.cpte:r[2], r[3],
+      ov.lib!==undefined?ov.lib:r[4], r[5], r[6],
+      ov.debit!==undefined?_ecritParseAmount(ov.debit):r[7],
+      ov.credit!==undefined?_ecritParseAmount(ov.credit):r[8],
+    ]:r;
+    if(applyRange&&(from||to)){
+      const d=_ecritParseDate(row[1]);
+      if(!d||isNaN(d)){undated++;return;}
+      if(from&&d<from) return;
+      if(to&&d>to) return;
+    }
+    items.push({i,r:row});
+  });
+  items.undated=undated; items.total=base.length;
+  return items;
+}
+// Contrôle d'équilibre : total débit = total crédit, global et par journal (calcul en centimes)
+function computeECRITBalance(items){
+  const tot={d:0,c:0}, byJ={};
+  items.forEach(({r})=>{
+    const d=Math.round((+r[7]||0)*100), c=Math.round((+r[8]||0)*100);
+    tot.d+=d; tot.c+=c;
+    const j=r[0]||'?';
+    if(!byJ[j]) byJ[j]={d:0,c:0,n:0};
+    byJ[j].d+=d; byJ[j].c+=c; byJ[j].n++;
+  });
+  const journaux=Object.keys(byJ).sort().map(j=>({j,d:byJ[j].d/100,c:byJ[j].c/100,n:byJ[j].n,ecart:(byJ[j].d-byJ[j].c)/100,ok:byJ[j].d===byJ[j].c}));
+  return {d:tot.d/100,c:tot.c/100,ecart:(tot.d-tot.c)/100,ok:tot.d===tot.c,n:items.length,journaux};
+}
+function renderECRITBalance(items){
+  const el=document.getElementById('ecrit-balance');
+  const info=document.getElementById('ecrit-period-info');
+  if(info){
+    const f=document.getElementById('ecrit-date-from')?.value, t=document.getElementById('ecrit-date-to')?.value;
+    info.textContent=(f||t)?`${items.length} ligne(s) sur ${items.total} dans la période`+(items.undated?` · ${items.undated} sans date exclue(s)`:''):'';
+  }
+  if(!el) return;
+  if(!items.length){ el.innerHTML='<span style="color:var(--muted)">Aucune écriture dans la période</span>'; return; }
+  const b=computeECRITBalance(items);
+  const fm=v=>Number(v).toLocaleString('fr-MA',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const col=b.ok?'var(--success)':'var(--danger)';
+  el.innerHTML=`
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+      <span style="background:${b.ok?'rgba(46,204,113,.12)':'rgba(231,76,60,.12)'};color:${col};border:1px solid ${col};border-radius:20px;padding:3px 12px;font-weight:600">${b.ok?'✓ Lot équilibré':'⚠ Lot déséquilibré'}</span>
+      <span>Total débit : <b style="font-family:var(--mono);color:var(--accent)">${fm(b.d)}</b></span>
+      <span>Total crédit : <b style="font-family:var(--mono);color:var(--success)">${fm(b.c)}</b></span>
+      <span>Écart : <b style="font-family:var(--mono);color:${col}">${fm(b.ecart)}</b></span>
+      <span style="color:var(--muted)">${b.n} lignes</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+      ${b.journaux.map(x=>`<span title="Débit ${fm(x.d)} · Crédit ${fm(x.c)}" style="font-size:11px;font-family:var(--mono);padding:2px 8px;border-radius:6px;border:1px solid ${x.ok?'var(--border)':'var(--danger)'};color:${x.ok?'var(--muted)':'var(--danger)'}">${x.j} : ${x.ok?'équilibré ✓':'écart '+fm(x.ecart)}</span>`).join('')}
+    </div>`;
+}
+function clearECRITPeriod(){
+  const a=document.getElementById('ecrit-date-from'), b=document.getElementById('ecrit-date-to');
+  if(a) a.value=''; if(b) b.value='';
+  renderECRITPreview();
 }
 
 function renderECRITPreview(){
@@ -5544,25 +5641,17 @@ function renderECRITPreview(){
   if(!tbody) return;
   if(!baseRows.length){
     tbody.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:30px">Importez des documents pour générer le lot comptable</td></tr>';
+    const bal=document.getElementById('ecrit-balance'); if(bal) bal.innerHTML='';
     return;
   }
 
-  // Appliquer les overrides manuels
-  const rows = baseRows.map((r, i) => {
-    if(!ecritOverrides[i]) return r;
-    const ov = ecritOverrides[i];
-    return [
-      ov.journal !== undefined ? ov.journal : r[0],
-      r[1], // date non éditable
-      ov.cpte    !== undefined ? ov.cpte    : r[2],
-      r[3],
-      ov.lib     !== undefined ? ov.lib     : r[4],
-      r[5],
-      r[6],
-      ov.debit   !== undefined ? (ov.debit === '' ? null : parseFloat(ov.debit.replace(/\s/g,'').replace(',','.')) || null) : r[7],
-      ov.credit  !== undefined ? (ov.credit === '' ? null : parseFloat(ov.credit.replace(/\s/g,'').replace(',','.')) || null) : r[8],
-    ];
-  });
+  // Lignes de la période (overrides manuels appliqués), index d'origine conservé
+  const items = getECRITItems();
+  renderECRITBalance(items);
+  if(!items.length){
+    tbody.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--muted);padding:30px">Aucune écriture dans la période sélectionnée</td></tr>';
+    return;
+  }
 
   const jrnColors = {'A':'var(--accent)','V':'var(--success)','B':'var(--warn)','C':'#1ABC9C','OD':'var(--accent2)'};
   const fmtMt = v => v !== null && v !== undefined && v !== '' ? Number(v).toLocaleString('fr-MA',{minimumFractionDigits:2,maximumFractionDigits:2}) : '';
@@ -5570,7 +5659,7 @@ function renderECRITPreview(){
   const editStyle = `outline:none;min-width:20px;cursor:text;padding:2px 4px;border-radius:3px;transition:background .15s`;
   const editHint  = `title="Cliquez pour modifier"`;
 
-  tbody.innerHTML = rows.map((r, i) => {
+  tbody.innerHTML = items.map(({r, i}) => {
     const [cj, date, cpte,, lib, piece,, debit, credit] = r;
     const col = jrnColors[cj] || 'var(--muted)';
     const ov  = ecritOverrides[i] || {};
@@ -5629,6 +5718,7 @@ function renderECRITPreview(){
       </td>
     </tr>`;
   }).join('');
+  if(typeof filterECRIT==='function') filterECRIT();
   // Afficher/masquer bouton reset
   const btnReset = document.getElementById('btn-reset-ecrit');
   if(btnReset) btnReset.style.display = Object.keys(ecritOverrides).length > 0 ? 'inline-flex' : 'none';
@@ -6142,19 +6232,29 @@ function clearECRITFilters() {
 
 function exportECRIT(){
   if(!allFactures.length&&!allTransactions.length){toast('Aucune donnée','info');return;}
-  const baseRows=buildECRITRows();if(!baseRows.length){toast('Aucune écriture','info');return;}
-  const rows=baseRows.map((r,i)=>{
-    const ov=ecritOverrides[i];if(!ov)return r;
-    const pf=s=>s===''?null:parseFloat(String(s).replace(/[\s ]/g,'').replace(',','.'))||null;
-    return[ov.journal!==undefined?ov.journal:r[0],ov.date!==undefined?ov.date:r[1],ov.cpte!==undefined?ov.cpte:r[2],r[3],ov.lib!==undefined?ov.lib:r[4],r[5],r[6],ov.debit!==undefined?pf(ov.debit):r[7],ov.credit!==undefined?pf(ov.credit):r[8]];
-  });
+  if(!buildECRITRows().length){toast('Aucune écriture','info');return;}
+  const items=getECRITItems();
+  if(!items.length){toast('Aucune écriture dans la période sélectionnée','info');return;}
+  const rows=items.map(x=>x.r);
+
+  // Contrôle d'équilibre avant génération
+  const bal=computeECRITBalance(items);
+  if(!bal.ok){
+    const fm=v=>Number(v).toLocaleString('fr-MA',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const detail=bal.journaux.filter(j=>!j.ok).map(j=>`  • Journal ${j.j} : écart ${fm(j.ecart)}`).join('\n');
+    const msg=`⚠ Le lot ECRIT n'est pas équilibré.\n\nTotal débit  : ${fm(bal.d)}\nTotal crédit : ${fm(bal.c)}\nÉcart        : ${fm(bal.ecart)}\n\n${detail}\n\nGénérer le fichier malgré tout ?`;
+    if(!confirm(msg)){toast('Export annulé — corrigez le déséquilibre','info');return;}
+  }
+
   const wb=XLSX.utils.book_new();
   const header=[['Code journal','Date écriture',"n° de compte",'Contrepartie',"Libéllé d'écriture",'N° pièce','Lettrage ','Débit','Crédit']];
   const ws=XLSX.utils.aoa_to_sheet([...header,...rows.map(r=>r.map(v=>v===null?'':v))]);
   ws['!cols']=[{wch:12},{wch:14},{wch:14},{wch:22},{wch:42},{wch:12},{wch:10},{wch:14},{wch:14}];
   XLSX.utils.book_append_sheet(wb,ws,'ECRIT');
   XLSX.writeFile(wb,'ECRIT.xls',{bookType:'biff8'});
-  toast(`ECRIT.xls généré — ${rows.length} lignes ✓`,'success');
+  const f=document.getElementById('ecrit-date-from')?.value, t=document.getElementById('ecrit-date-to')?.value;
+  const per=(f||t)?` (${f||'…'} → ${t||'…'})`:'';
+  toast(`ECRIT.xls généré${per} — ${rows.length} lignes ${bal.ok?'✓ équilibré':'⚠ déséquilibré'}`,bal.ok?'success':'info');
   renderECRITPreview();
 }
 
